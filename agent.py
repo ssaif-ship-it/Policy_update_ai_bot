@@ -33,8 +33,13 @@ any action items, mention these when they help answer the question.
 If the entries shown do not contain enough information to answer, respond
 with exactly this single line and nothing else: {NOT_FOUND_MARKER}
 Do not guess or make anything up when the answer is not present.
-When you do answer, name the source and include the link as a markdown
-link, like [Title](url), never a bare or truncated url.
+Each entry either gives a Link starting with http, or a Reference file
+name with no working link on file, or no link at all. Only when a real
+Link starting with http is given, name the source and wrap it as a
+markdown link, like [Title](url), never a bare or truncated url. When an
+entry only gives a Reference file name, or no link at all, name the
+circular by its title alone, plain text, no brackets or parentheses
+around it, and do not invent a url for it.
 Format your answer in clean markdown. Use **bold** for the title of each
 circular, and when you list more than one entry put each on its own line
 as a proper markdown bullet point, starting with a dash, not run together
@@ -165,6 +170,25 @@ def select_relevant_rows(rows, question, max_rows, include_recent=True):
     return combined
 
 
+def _link_line(row):
+    """
+    Most rows in the real sheet only have a bare file name in the Link
+    column, not a working url, someone typed a name for their own local
+    copy rather than pasting the page's actual address. A markdown link
+    built from that just shows up as broken looking bracket text that
+    goes nowhere when clicked. So only a value that actually starts with
+    http is ever handed to the model as a Link, everything else is
+    labelled as a reference file name instead, and the system prompt
+    tells the model not to wrap that in link syntax.
+    """
+    value = (row.get("Link") or "").strip()
+    if value.lower().startswith(("http://", "https://")):
+        return f"Link: {value}"
+    if value:
+        return f"Reference file, no working link on file: {value}"
+    return "Link: none on file"
+
+
 def format_entries(rows):
     lines = []
     for row in rows:
@@ -172,7 +196,7 @@ def format_entries(rows):
             f"Date: {row.get('Date', '')} | "
             f"Source: NPCI | "
             f"Title: {row.get('Title', '')} | "
-            f"Link: {row.get('Link', '')} | "
+            f"{_link_line(row)} | "
             f"Applicable to: {row.get('Applicable to', '')} | "
             f"Applicability status: {row.get('Applicability status', '')} | "
             f"Action items: {row.get('Action Items', '')} | "
@@ -193,12 +217,26 @@ def _ask_gemini(question, rows):
     return response.text
 
 
+def _as_searched(rows):
+    """
+    A trimmed, JSON friendly view of whatever subset actually went to the
+    model, just enough for the page to show the person what was searched,
+    title and date, nothing else.
+    """
+    return [{"title": row.get("Title", ""), "date": row.get("Date", "")} for row in rows]
+
+
 def answer_question(question):
+    """
+    Returns a tuple, the answer text, and the list of rows that subset was
+    drawn from, so the page can show what was actually searched alongside
+    the answer.
+    """
     data = store.load_rows()
     rows = data.get("rows", [])
 
     if not rows:
-        return "The sheet cache is empty right now. Click Refresh now and try again."
+        return "The sheet cache is empty right now. Click Refresh now and try again.", []
 
     try:
         years = _question_years(question)
@@ -211,6 +249,7 @@ def answer_question(question):
             if not candidate_rows:
                 candidate_rows = select_relevant_rows(rows, question, FIRST_PASS_ROWS)
             answer = _ask_gemini(question, candidate_rows)
+            used_rows = candidate_rows
 
         elif _wants_broad_history(question):
             # Wants breadth, not "what's new", so skip the recency bias
@@ -220,21 +259,26 @@ def answer_question(question):
             if not candidate_rows:
                 candidate_rows = select_relevant_rows(rows, question, WIDE_PASS_ROWS)
             answer = _ask_gemini(question, candidate_rows)
+            used_rows = candidate_rows
 
         else:
             first_pass = select_relevant_rows(rows, question, FIRST_PASS_ROWS)
             answer = _ask_gemini(question, first_pass)
+            used_rows = first_pass
 
             if answer.strip().startswith(NOT_FOUND_MARKER) and len(rows) > len(first_pass):
                 wider_pass = select_relevant_rows(rows, question, WIDE_PASS_ROWS)
                 if len(wider_pass) > len(first_pass):
                     answer = _ask_gemini(question, wider_pass)
+                    used_rows = wider_pass
+
+        searched = _as_searched(used_rows)
 
         if answer.strip().startswith(NOT_FOUND_MARKER):
-            return "I could not find that in the tracked sheet, even after widening the search, it may not be logged yet."
+            return "I could not find that in the tracked sheet, even after widening the search, it may not be logged yet.", searched
 
-        return answer
+        return answer, searched
 
     except Exception as error:
         print(f"Gemini API call failed: {error}")
-        return "Something went wrong answering that just now, please try again in a moment."
+        return "Something went wrong answering that just now, please try again in a moment.", []

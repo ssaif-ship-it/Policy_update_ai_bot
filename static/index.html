@@ -165,6 +165,37 @@
     font-size: 13px;
   }
 
+  /* The list of entries a question was actually searched against, shown
+     collapsed under the answer so it does not compete with it. */
+  .entry .searched {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--slate);
+  }
+
+  .entry .searched summary {
+    cursor: pointer;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+
+  .entry .searched summary:hover { color: var(--ink); }
+
+  .entry .searched ul {
+    margin: 8px 0 0 0;
+    padding-left: 18px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .entry .searched li {
+    margin-bottom: 4px;
+    line-height: 1.4;
+  }
+
   .stamp {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 10px;
@@ -312,6 +343,34 @@
       bubble.innerHTML = markdownToHtml(text);
     }
 
+    // Builds the collapsed "Searched N entries" block that shows what
+    // subset a question was actually run against. Every value goes
+    // through textContent, never innerHTML, so a sheet row can never
+    // inject markup here.
+    function buildSearchedBlock(searched) {
+      if (!searched || searched.length === 0) return null;
+
+      const details = document.createElement("details");
+      details.className = "searched";
+
+      const summary = document.createElement("summary");
+      const label = searched.length === 1 ? "entry" : "entries";
+      summary.textContent = "Searched " + searched.length + " " + label;
+      details.appendChild(summary);
+
+      const list = document.createElement("ul");
+      searched.forEach((item) => {
+        const li = document.createElement("li");
+        const title = item.title || "Untitled";
+        const date = item.date || "";
+        li.textContent = date ? title + ", " + date : title;
+        list.appendChild(li);
+      });
+      details.appendChild(list);
+
+      return details;
+    }
+
     function addEntry(kind, text, pending) {
       if (emptyState) emptyState.remove();
       const entry = document.createElement("div");
@@ -381,6 +440,10 @@
         const answerText = data.answer || data.error || "Something went wrong, try again.";
         setBubbleContent(bubble, answerText, true);
         stamp.textContent = "Logged " + timeNow();
+        const searchedBlock = buildSearchedBlock(data.searched);
+        if (searchedBlock) {
+          pendingEntry.appendChild(searchedBlock);
+        }
       } catch (err) {
         const bubble = pendingEntry.querySelector(".bubble");
         bubble.classList.remove("pending");

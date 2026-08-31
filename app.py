@@ -61,8 +61,8 @@ def ask():
     if not question:
         return jsonify({"error": "Ask something first."}), 400
 
-    answer = answer_question(question)
-    return jsonify({"answer": answer})
+    answer, searched = answer_question(question)
+    return jsonify({"answer": answer, "searched": searched})
 
 
 @app.route("/api/refresh", methods=["POST"])
