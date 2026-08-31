@@ -44,15 +44,31 @@ def _cell_text(cell):
 
 def _cell_link(cell):
     """
-    Google Sheets keeps a hyperlinked file name's actual url separate from
-    its displayed text. values().get() only ever returns the displayed
-    text, so a cell showing "Circular15.pdf" as a clickable link loses the
-    link entirely through that endpoint, only the file name survives.
-    This reads the richer cell data instead, where the real url lives.
+    Google Sheets keeps a linked file name's actual url separate from its
+    displayed text, and it does that in more than one way. values().get()
+    only ever returns the displayed text, so a cell showing
+    "Circular15.pdf" as a clickable reference loses the link entirely
+    through that endpoint, only the file name survives. This reads the
+    richer cell data instead, where the real url lives, checking every
+    shape that link can take.
     """
+    # A Drive file inserted as a smart chip, the little file icon next to
+    # the name rather than plain underlined blue text. This is what most
+    # of the Link column in this sheet actually is, and it is a
+    # completely separate field from a plain hyperlink, missing this one
+    # is why the first pass at this fix still showed no link for rows
+    # that clearly had one.
+    for run in cell.get("chipRuns", []):
+        uri = run.get("chip", {}).get("richLinkProperties", {}).get("uri")
+        if uri:
+            return uri
+
+    # A plain rich text hyperlink applied over the whole cell, or the
+    # link a HYPERLINK() formula produces.
     link = cell.get("hyperlink")
     if link:
         return link
+
     # A cell with more than one distinct link across its text leaves the
     # field above empty, Sheets only fills it in when the whole cell
     # points to one place. Fall back to the first link found in the per
@@ -61,6 +77,7 @@ def _cell_link(cell):
         run_link = run.get("format", {}).get("link", {}).get("uri")
         if run_link:
             return run_link
+
     return None
 
 
@@ -82,7 +99,7 @@ def get_sheet_rows():
         .get(
             spreadsheetId=config.SHEET_ID,
             ranges=[config.SHEET_RANGE],
-            fields="sheets.data.rowData.values(formattedValue,hyperlink,textFormatRuns.format.link)",
+            fields="sheets.data.rowData.values(formattedValue,hyperlink,textFormatRuns.format.link,chipRuns.chip.richLinkProperties.uri)",
         )
         .execute()
     )
