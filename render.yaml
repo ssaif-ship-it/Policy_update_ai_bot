@@ -11,7 +11,7 @@ services:
       - key: SHEET_ID
         sync: false
       - key: SHEET_RANGE
-        value: Sheet1!A:F
+        value: UPI Circulars!A2:L
       - key: GOOGLE_OAUTH_TOKEN_FILE
         value: /etc/secrets/token.json
       - key: GEMINI_API_KEY
