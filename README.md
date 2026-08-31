@@ -137,5 +137,15 @@ Full walkthrough is in the Setup Guide document.
   different case, that one can mean either this app's own client gave up
   waiting or Google's backend itself ran out of time on a slow request,
   there is no reliable way to tell which from the error alone.
+- The free tier also caps gemini-3.6-flash at a small, fixed number of
+  requests per day, 20 a day as of the quota error this was built
+  against, not per minute. A question can use one or two of those (the
+  adaptive widen retry), so this runs out fast under real use. Once it
+  is gone for the day, retrying does nothing, it is not a transient
+  fault, agent.py now recognises this specific error and tells the
+  person plainly instead of the generic "try again in a moment" message.
+  It resets on its own, usually around midnight Pacific time, the actual
+  fix for a team using this daily is turning on billing for the Gemini
+  API key in AI Studio, which lifts this cap by a lot.
 - On the free plan, the first question after a period of inactivity
   takes longer while the service wakes up.
