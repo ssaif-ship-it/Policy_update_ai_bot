@@ -8,14 +8,15 @@ from google.genai import types
 import config
 import store
 
-# 45 seconds per call. A question can trigger up to two calls now, a small
-# first pass and a wider retry if the model comes up empty, gunicorn's own
-# worker timeout in render.yaml is set well above the worst case of both
-# calls running long, so a slow or unreachable network still fails
-# gracefully instead of the whole worker getting killed mid request.
+# 300 seconds per call. A question can trigger up to two calls now, a
+# small first pass and a wider retry if the model comes up empty,
+# gunicorn's own worker timeout in render.yaml is set well above the
+# worst case of both calls running long, so a slow or unreachable
+# network still fails gracefully instead of the whole worker getting
+# killed mid request.
 client = genai.Client(
     api_key=config.GEMINI_API_KEY,
-    http_options=types.HttpOptions(timeout=45000),
+    http_options=types.HttpOptions(timeout=300000),
 )
 
 # The model says this, and nothing else, when the entries it was given do
