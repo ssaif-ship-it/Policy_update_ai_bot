@@ -112,18 +112,18 @@ Full walkthrough is in the Setup Guide document.
   (embeddings) if it still misses things after widening.
 - Links without a summary are not read by the bot, only the title and
   link are known for that row.
-- Almost every row in the sheet has a real link in the Link column, a
-  Google Drive file link applied as a hyperlink over the file name text,
-  not typed out as a plain url. That is invisible to both a CSV export
-  and the plain values().get() call the app used to read the sheet with,
-  both only ever return the displayed file name, silently dropping the
-  actual link, which is why the app first shipped treating the sheet as
-  mostly missing real links. sheets_client.py now reads the sheet's
-  richer cell data instead, which does carry the hyperlink, so the real
-  Drive link is what the assistant sees and can turn into a clickable
-  markdown link. A row still shows up as a plain, unlinked title when its
-  file name genuinely has no hyperlink attached, or when its Link cell is
-  blank.
+- Almost every row in the sheet has a real link in the Link column, most
+  of them as a Google Drive smart chip (the small file icon next to the
+  name, not plain underlined text), a few as an ordinary hyperlink. Both
+  are invisible to a CSV export and to the plain values().get() call the
+  app first used to read the sheet with, that endpoint only ever returns
+  the displayed file name, silently dropping the actual link either way.
+  sheets_client.py now reads the sheet's richer cell data instead, and
+  checks chip links, plain hyperlinks, and a HYPERLINK() formula's link,
+  in that order, so whichever one a row actually uses is what the
+  assistant sees and turns into a clickable markdown link. A row still
+  shows up as a plain, unlinked title only when its file name genuinely
+  has none of these attached, or its Link cell is blank.
 - Every answer includes a collapsed "Searched N entries" list underneath
   it, showing exactly which rows from the sheet that question was run
   against, title and date for each. This is meant for checking the
