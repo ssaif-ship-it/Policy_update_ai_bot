@@ -1,8 +1,10 @@
 import re
+import time
 from datetime import datetime
 
 from dateutil import parser as date_parser
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 import config
@@ -206,15 +208,37 @@ def format_entries(rows):
     return "\n".join(lines)
 
 
+# Codes worth a short wait and a retry rather than failing the question
+# outright. 503 is Gemini itself saying it is overloaded right now ("high
+# demand, try again later"), 429 is a rate limit, 500 is a generic server
+# side fault. None of these mean the request itself was wrong, so a
+# second try a few seconds later often just succeeds.
+RETRYABLE_STATUS_CODES = {429, 500, 503}
+RETRY_DELAYS_SECONDS = (2, 5, 10)
+
+
 def _ask_gemini(question, rows):
     entries_text = format_entries(rows)
     user_prompt = f"Entries:\n{entries_text}\n\nQuestion: {question}"
-    response = client.models.generate_content(
-        model=config.GEMINI_MODEL,
-        contents=user_prompt,
-        config=GENERATION_CONFIG,
-    )
-    return response.text
+
+    delays = iter(RETRY_DELAYS_SECONDS)
+    while True:
+        try:
+            response = client.models.generate_content(
+                model=config.GEMINI_MODEL,
+                contents=user_prompt,
+                config=GENERATION_CONFIG,
+            )
+            return response.text
+        except genai_errors.APIError as error:
+            delay = next(delays, None)
+            if getattr(error, "code", None) not in RETRYABLE_STATUS_CODES or delay is None:
+                # Either a permanent kind of failure (a bad key, a bad
+                # request), or the retries are used up, either way let it
+                # bubble up to answer_question's own except block.
+                raise
+            print(f"Gemini call got {error.code}, retrying in {delay} seconds")
+            time.sleep(delay)
 
 
 def _as_searched(rows):

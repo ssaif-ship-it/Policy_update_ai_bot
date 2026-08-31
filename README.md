@@ -128,5 +128,14 @@ Full walkthrough is in the Setup Guide document.
   it, showing exactly which rows from the sheet that question was run
   against, title and date for each. This is meant for checking the
   bot's work, not for reading every time.
+- Gemini's free tier occasionally returns a 503, "this model is
+  currently experiencing high demand", or a similar 429 or 500, when
+  Google's own service is under load, this is on their end, not a bug in
+  this app. agent.py now retries a call automatically up to three times,
+  waiting a few seconds longer each time, before giving up and showing
+  the person the generic error message. A 504 deadline exceeded is a
+  different case, that one can mean either this app's own client gave up
+  waiting or Google's backend itself ran out of time on a slow request,
+  there is no reliable way to tell which from the error alone.
 - On the free plan, the first question after a period of inactivity
   takes longer while the service wakes up.
