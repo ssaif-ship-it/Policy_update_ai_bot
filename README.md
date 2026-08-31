@@ -99,8 +99,14 @@ Full walkthrough is in the Setup Guide document.
 
 - Only one sheet is supported. Adding more means pulling each one in
   `sheets_client.py` and merging the rows before caching.
-- All rows are sent to the model on every question, fine for a sheet
-  with a few hundred rows, worth moving to real search past that.
+- The model does not see every row on every question anymore. A simple
+  keyword and recency filter in agent.py picks a bounded subset, rows
+  matching a word from the question plus the most recently dated rows,
+  capped around 80, instead of the whole sheet. This keeps requests fast
+  as the sheet grows, but it is a keyword match, not real search, so a
+  question depending on one specific old row that matches no keyword and
+  is not recent could be missed. Worth moving to proper search
+  (embeddings) if that starts happening.
 - Links without a summary are not read by the bot, only the title and
   link are known for that row.
 - On the free plan, the first question after a period of inactivity
