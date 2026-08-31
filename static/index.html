@@ -138,6 +138,33 @@
 
   .answered .bubble.pending { color: var(--slate); font-style: italic; }
 
+  /* Rendered markdown inside an answered bubble, matching the ledger tone
+     rather than a generic browser default look. */
+  .answered .bubble p { margin: 0 0 8px 0; }
+  .answered .bubble p:last-child { margin-bottom: 0; }
+  .answered .bubble strong { color: var(--ink); font-weight: 700; }
+  .answered .bubble em { color: var(--slate); }
+  .answered .bubble a {
+    color: var(--ledger);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .answered .bubble a:hover { color: var(--ink); }
+  .answered .bubble ul, .answered .bubble ol {
+    margin: 4px 0 8px 0;
+    padding-left: 20px;
+  }
+  .answered .bubble ul:last-child, .answered .bubble ol:last-child { margin-bottom: 0; }
+  .answered .bubble li { margin-bottom: 4px; }
+  .answered .bubble li:last-child { margin-bottom: 0; }
+  .answered .bubble code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: #F1EEE4;
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 13px;
+  }
+
   .stamp {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 10px;
@@ -234,6 +261,57 @@
       return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     }
 
+    // A small, dependency free markdown renderer, just enough for what
+    // the assistant actually produces: **bold**, [text](url) links, and
+    // dash or star bullet lists. Everything is HTML escaped first, so
+    // nothing from the model or the sheet can inject markup, and only
+    // http or https links are ever turned into a clickable anchor.
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function renderInline(escapedText) {
+      let html = escapedText.replace(
+        /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+      );
+      html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      return html;
+    }
+
+    function markdownToHtml(text) {
+      const escaped = escapeHtml(text).trim();
+      const blocks = escaped.split(/\n{2,}/);
+      return blocks
+        .map((block) => {
+          const lines = block.split("\n").filter((line) => line.trim() !== "");
+          const isList = lines.length > 0 && lines.every((line) => /^[-*]\s+/.test(line.trim()));
+          if (isList) {
+            const items = lines
+              .map((line) => "<li>" + renderInline(line.trim().replace(/^[-*]\s+/, "")) + "</li>")
+              .join("");
+            return "<ul>" + items + "</ul>";
+          }
+          return "<p>" + lines.map(renderInline).join("<br>") + "</p>";
+        })
+        .join("");
+    }
+
+    // Renders the assistant's markdown as HTML, plain text (a placeholder
+    // or a person's own question) is left as textContent.
+    function setBubbleContent(bubble, text, renderMarkdown) {
+      if (!renderMarkdown) {
+        bubble.textContent = text;
+        return;
+      }
+      bubble.innerHTML = markdownToHtml(text);
+    }
+
     function addEntry(kind, text, pending) {
       if (emptyState) emptyState.remove();
       const entry = document.createElement("div");
@@ -245,7 +323,7 @@
 
       const bubble = document.createElement("div");
       bubble.className = "bubble" + (pending ? " pending" : "");
-      bubble.textContent = text;
+      setBubbleContent(bubble, text, kind === "answered" && !pending);
 
       entry.appendChild(stamp);
       entry.appendChild(bubble);
@@ -263,7 +341,7 @@
           return;
         }
         const when = new Date(data.last_refreshed).toLocaleString();
-        statusText.textContent = "Last refreshed " + when + " \u00b7 " + data.row_count + " rows";
+        statusText.textContent = "Last refreshed " + when + " · " + data.row_count + " rows";
       } catch (err) {
         statusText.textContent = "Status unavailable";
       }
@@ -278,7 +356,7 @@
       askBtn.disabled = true;
 
       addEntry("asked", question, false);
-      const pendingEntry = addEntry("answered", "Looking that up\u2026", true);
+      const pendingEntry = addEntry("answered", "Looking that up…", true);
 
       try {
         const res = await fetch("/api/ask", {
@@ -290,7 +368,8 @@
         const bubble = pendingEntry.querySelector(".bubble");
         const stamp = pendingEntry.querySelector(".stamp");
         bubble.classList.remove("pending");
-        bubble.textContent = data.answer || data.error || "Something went wrong, try again.";
+        const answerText = data.answer || data.error || "Something went wrong, try again.";
+        setBubbleContent(bubble, answerText, true);
         stamp.textContent = "Logged " + timeNow();
       } catch (err) {
         const bubble = pendingEntry.querySelector(".bubble");
@@ -304,7 +383,7 @@
 
     refreshBtn.addEventListener("click", async () => {
       refreshBtn.disabled = true;
-      refreshBtn.textContent = "Refreshing\u2026";
+      refreshBtn.textContent = "Refreshing…";
       try {
         await fetch("/api/refresh", { method: "POST" });
         await loadStatus();

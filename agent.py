@@ -18,8 +18,13 @@ applicability status, and any action items, mention these when they help
 answer the question.
 If the answer is not present in the entries, say it is not in the sheet yet,
 do not guess or make anything up.
-When you do answer, name the source and include the link if one is present.
-Keep answers short and direct, a few sentences at most."""
+When you do answer, name the source and include the link as a markdown
+link, like [Title](url), never a bare or truncated url.
+Format your answer in clean markdown. Use **bold** for the title of each
+circular, and when you list more than one entry put each on its own line
+as a proper markdown bullet point, starting with a dash, not run together
+in one paragraph.
+Keep answers short and direct, a few sentences per entry at most."""
 
 GENERATION_CONFIG = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
 
