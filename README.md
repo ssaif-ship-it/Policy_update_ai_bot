@@ -1,0 +1,107 @@
+# Policy Update Assistant
+
+A small web app that answers questions using a single tracked Google
+Sheet of policy updates from sources like NPCI and RBI. Open the page,
+type a question, get an answer with the source. It refreshes twice a
+day and runs continuously without you needing to check on it.
+
+See the enclosed Setup Guide document for full instructions written out
+in plain, readable form. This file is the short technical version kept
+alongside the code, standard practice for a project like this.
+
+## Why a web app instead of Slack
+
+Some workspaces don't allow installing new Slack apps, which is common
+in managed corporate workspaces. A plain web page needs no workspace
+approval, no admin sign off, just a URL. It also happens to unlock a
+genuinely free hosting tier, since Render only excludes background
+workers from its free plan, not regular web apps.
+
+## Why OAuth instead of a service account
+
+The usual approach here is a Google Cloud service account with its own
+JSON key, shared onto the sheet. That does not work when the Workspace
+sharing settings only allow cashfree.com addresses, since a service
+account's email is never a cashfree.com address. Instead, the app signs
+in once as a real cashfree.com Google account that already has view
+access to the sheet, using OAuth. Run `python authorize.py` once on a
+machine with a browser to link that account, it saves a token file that
+the app then uses and refreshes on its own from then on.
+
+## What the sheet should look like
+
+The tracking sheet is the NPCI Circular Tracker, on the tab named
+`UPI Circulars`. Row 1 there is a title banner, not a header, so the
+real header row is row 2 and data starts at row 3, which is why
+`SHEET_RANGE` is set to `UPI Circulars!A2:L` rather than starting at
+row 1.
+
+The assistant reads these columns from that header row:
+
+| Date | Title | Link | Applicable to | Applicability status | Action Items | Summary |
+|------|-------|------|---------------|-----------------------|---------------|---------|
+
+The sheet also has `Sl. No.`, `Ref. No.`, `SPOCs`, `Status`, and
+`reasons` columns, these are not currently read by the assistant.
+Source is not a column, it is fixed to NPCI in code since this tab
+only ever tracks NPCI circulars.
+
+## Two plans, same code
+
+**Free plan, for the demo.** Render's free web service plan, no card,
+no time limit. The only tradeoff, it goes to sleep after about 15
+minutes with no visits, and takes roughly 30 seconds to wake back up on
+the next question.
+
+**Starter plan, once approved.** About $7 a month, stays awake all the
+time, no wake up delay. Same `render.yaml`, just change the plan in
+Render's dashboard, nothing about the code changes.
+
+## What you need
+
+1. A Google Cloud OAuth client of type Desktop app, and one real
+   cashfree.com Google account that already has view access to the
+   tracking sheet.
+2. A Gemini API key from aistudio.google.com, free, no card.
+3. This project pushed to a GitHub repository.
+
+## Deploying to Render
+
+1. Push this project to a GitHub repository.
+2. In Render, New, then Blueprint, point it at your repo. It reads
+   `render.yaml` and creates a web service called
+   `policy-update-assistant` on the free plan.
+3. Fill in the secret environment variables Render asks for: `SHEET_ID`
+   and `GEMINI_API_KEY`.
+4. Run `python authorize.py` locally first if you have not already,
+   it saves a `token.json` file in the project folder. Open that file
+   and copy its entire contents, then in the service's Environment
+   tab, scroll down to Secret Files, add one named `token.json`, and
+   paste the contents in. Render mounts it at `/etc/secrets/token.json`,
+   the same path `render.yaml` already points `GOOGLE_OAUTH_TOKEN_FILE`
+   at, so no other config is needed. Render mounts Secret Files read
+   only, the app already handles that, it just refreshes the access
+   token in memory on each restart instead of writing back to disk.
+5. Deploy. Render gives you a URL, that's the page to share.
+
+Full walkthrough is in the Setup Guide document.
+
+## Testing locally before deploying
+
+1. Copy `.env.example` to `.env` and fill in your values.
+2. `pip install -r requirements.txt`
+3. `python authorize.py`, sign in with a cashfree.com account that
+   already has view access to the sheet, this saves `token.json`.
+4. `python app.py`
+5. Open `http://localhost:5000`
+
+## Known limits of this proof of concept
+
+- Only one sheet is supported. Adding more means pulling each one in
+  `sheets_client.py` and merging the rows before caching.
+- All rows are sent to the model on every question, fine for a sheet
+  with a few hundred rows, worth moving to real search past that.
+- Links without a summary are not read by the bot, only the title and
+  link are known for that row.
+- On the free plan, the first question after a period of inactivity
+  takes longer while the service wakes up.

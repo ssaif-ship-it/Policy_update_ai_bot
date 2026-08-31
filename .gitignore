@@ -1,0 +1,9 @@
+.env
+client_secret.json
+token.json
+service_account.json
+sheet_cache.json
+__pycache__/
+*.pyc
+.DS_Store
+venv/

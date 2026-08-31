@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: policy-update-assistant
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --bind 0.0.0.0:$PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: SHEET_ID
+        sync: false
+      - key: SHEET_RANGE
+        value: Sheet1!A:F
+      - key: GOOGLE_OAUTH_TOKEN_FILE
+        value: /etc/secrets/token.json
+      - key: GEMINI_API_KEY
+        sync: false

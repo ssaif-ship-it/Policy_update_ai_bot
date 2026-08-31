@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Policy Update Assistant</title>
+<style>
+  :root {
+    --ink: #16233A;
+    --ink-soft: #3A4A63;
+    --paper: #FAF8F2;
+    --slate: #5C6773;
+    --ledger: #2F6F52;
+    --rule: #DEDACD;
+    --card: #FFFFFF;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .masthead {
+    background: var(--paper);
+    padding: 28px 24px 0 24px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .masthead-inner {
+    max-width: 760px;
+    margin: 0 auto;
+  }
+
+  .masthead h1 {
+    font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+    font-size: 28px;
+    font-weight: 600;
+    margin: 0;
+    color: var(--ink);
+  }
+
+  .masthead .subtitle {
+    margin: 4px 0 18px 0;
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--slate);
+  }
+
+  .status-bar {
+    max-width: 760px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    color: var(--slate);
+  }
+
+  .status-bar button {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    background: none;
+    border: 1px solid var(--slate);
+    color: var(--ink-soft);
+    border-radius: 3px;
+    padding: 5px 10px;
+    cursor: pointer;
+  }
+
+  .status-bar button:hover { border-color: var(--ink); color: var(--ink); }
+  .status-bar button:disabled { opacity: 0.5; cursor: default; }
+
+  .log {
+    flex: 1;
+    overflow-y: auto;
+    padding: 24px;
+  }
+
+  .log-inner {
+    max-width: 760px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .empty-state {
+    color: var(--slate);
+    padding: 40px 8px;
+    text-align: center;
+  }
+
+  .empty-state .example {
+    margin-top: 10px;
+    font-style: italic;
+    font-size: 14px;
+  }
+
+  .entry { max-width: 88%; animation: rise 0.18s ease-out; }
+  @media (prefers-reduced-motion: reduce) { .entry { animation: none; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+  .entry.asked { align-self: flex-end; }
+  .entry.answered { align-self: flex-start; }
+
+  .bubble {
+    padding: 12px 14px;
+    border-radius: 4px;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+
+  .asked .bubble {
+    background: #EFEBDD;
+    color: var(--ink);
+  }
+
+  .answered .bubble {
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--ledger);
+    color: var(--ink);
+  }
+
+  .answered .bubble.pending { color: var(--slate); font-style: italic; }
+
+  .stamp {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ledger);
+    margin-bottom: 6px;
+  }
+
+  .asked .stamp { color: var(--slate); text-align: right; }
+
+  .composer {
+    border-top: 1px solid var(--rule);
+    background: var(--paper);
+    padding: 16px 24px;
+  }
+
+  .composer-inner {
+    max-width: 760px;
+    margin: 0 auto;
+    display: flex;
+    gap: 10px;
+  }
+
+  .composer input {
+    flex: 1;
+    padding: 12px 14px;
+    font-size: 15px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--card);
+    color: var(--ink);
+    font-family: inherit;
+  }
+
+  .composer input:focus {
+    outline: none;
+    border-color: var(--ink-soft);
+  }
+
+  .composer button {
+    padding: 12px 20px;
+    font-size: 15px;
+    background: var(--ink);
+    color: var(--paper);
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .composer button:hover { background: var(--ink-soft); }
+  .composer button:disabled { opacity: 0.5; cursor: default; }
+</style>
+</head>
+<body>
+
+  <header class="masthead">
+    <div class="masthead-inner">
+      <h1>Policy Update Assistant</h1>
+      <p class="subtitle">NPCI &middot; RBI &middot; UPI tracking, answered on request</p>
+    </div>
+    <div class="status-bar">
+      <span id="statusText">Checking status&hellip;</span>
+      <button id="refreshBtn" type="button">Refresh now</button>
+    </div>
+  </header>
+
+  <main class="log">
+    <div class="log-inner" id="log">
+      <div class="empty-state" id="emptyState">
+        <p>Ask anything logged in the tracking sheet.</p>
+        <p class="example">Try: &ldquo;any new NPCI update on Autopay this month&rdquo;</p>
+      </div>
+    </div>
+  </main>
+
+  <form class="composer" id="composer">
+    <div class="composer-inner">
+      <input id="questionInput" type="text" placeholder="Ask about a policy update&hellip;" autocomplete="off" />
+      <button type="submit" id="askBtn">Ask</button>
+    </div>
+  </form>
+
+  <script>
+    const log = document.getElementById("log");
+    const emptyState = document.getElementById("emptyState");
+    const composer = document.getElementById("composer");
+    const questionInput = document.getElementById("questionInput");
+    const askBtn = document.getElementById("askBtn");
+    const refreshBtn = document.getElementById("refreshBtn");
+    const statusText = document.getElementById("statusText");
+
+    function timeNow() {
+      return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function addEntry(kind, text, pending) {
+      if (emptyState) emptyState.remove();
+      const entry = document.createElement("div");
+      entry.className = "entry " + kind;
+
+      const stamp = document.createElement("div");
+      stamp.className = "stamp";
+      stamp.textContent = kind === "asked" ? "Asked " + timeNow() : (pending ? "Working" : "Logged " + timeNow());
+
+      const bubble = document.createElement("div");
+      bubble.className = "bubble" + (pending ? " pending" : "");
+      bubble.textContent = text;
+
+      entry.appendChild(stamp);
+      entry.appendChild(bubble);
+      log.appendChild(entry);
+      log.parentElement.scrollTop = log.parentElement.scrollHeight;
+      return entry;
+    }
+
+    async function loadStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+        if (!data.last_refreshed) {
+          statusText.textContent = "Not refreshed yet, " + data.row_count + " rows cached";
+          return;
+        }
+        const when = new Date(data.last_refreshed).toLocaleString();
+        statusText.textContent = "Last refreshed " + when + " \u00b7 " + data.row_count + " rows";
+      } catch (err) {
+        statusText.textContent = "Status unavailable";
+      }
+    }
+
+    composer.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const question = questionInput.value.trim();
+      if (!question) return;
+
+      questionInput.value = "";
+      askBtn.disabled = true;
+
+      addEntry("asked", question, false);
+      const pendingEntry = addEntry("answered", "Looking that up\u2026", true);
+
+      try {
+        const res = await fetch("/api/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question }),
+        });
+        const data = await res.json();
+        const bubble = pendingEntry.querySelector(".bubble");
+        const stamp = pendingEntry.querySelector(".stamp");
+        bubble.classList.remove("pending");
+        bubble.textContent = data.answer || data.error || "Something went wrong, try again.";
+        stamp.textContent = "Logged " + timeNow();
+      } catch (err) {
+        const bubble = pendingEntry.querySelector(".bubble");
+        bubble.classList.remove("pending");
+        bubble.textContent = "Could not reach the assistant, try again in a moment.";
+      } finally {
+        askBtn.disabled = false;
+        questionInput.focus();
+      }
+    });
+
+    refreshBtn.addEventListener("click", async () => {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "Refreshing\u2026";
+      try {
+        await fetch("/api/refresh", { method: "POST" });
+        await loadStatus();
+      } catch (err) {
+        statusText.textContent = "Refresh failed";
+      } finally {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = "Refresh now";
+      }
+    });
+
+    loadStatus();
+  </script>
+
+</body>
+</html>
