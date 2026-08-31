@@ -231,6 +231,22 @@ RETRYABLE_STATUS_CODES = {429, 500, 503}
 RETRY_DELAYS_SECONDS = (2, 5, 10)
 
 
+class DailyQuotaExhausted(Exception):
+    """
+    Gemini's free tier caps this model at a small, fixed number of
+    requests per day, not per minute (20 a day, as of the error that led
+    to this). Once that is used up, no short wait and retry brings it
+    back, only time (it resets daily) or turning on billing does, so this
+    gets its own honest message instead of the generic "try again in a
+    moment" one, which would just be wrong for this specific case.
+    """
+
+
+def _is_daily_quota_error(error):
+    text = getattr(error, "message", None) or str(error)
+    return "PerDay" in text or "free_tier_requests" in text
+
+
 def _ask_gemini(question, rows):
     entries_text = format_entries(rows)
     user_prompt = f"Entries:\n{entries_text}\n\nQuestion: {question}"
@@ -245,6 +261,8 @@ def _ask_gemini(question, rows):
             )
             return response.text
         except genai_errors.APIError as error:
+            if error.code == 429 and _is_daily_quota_error(error):
+                raise DailyQuotaExhausted(str(error)) from error
             delay = next(delays, None)
             if getattr(error, "code", None) not in RETRYABLE_STATUS_CODES or delay is None:
                 # Either a permanent kind of failure (a bad key, a bad
@@ -316,6 +334,17 @@ def answer_question(question):
             return "I could not find that in the tracked sheet, even after widening the search, it may not be logged yet.", searched
 
         return answer, searched
+
+    except DailyQuotaExhausted:
+        print("Gemini's free tier daily request limit for this model is used up for today")
+        return (
+            "Today's free Gemini quota for this model is used up, this is "
+            "not a bug in the app, Google caps the free tier at a small "
+            "number of requests per day. It usually resets around "
+            "midnight Pacific time, or turning on billing for the Gemini "
+            "API key raises this limit by a lot.",
+            [],
+        )
 
     except Exception as error:
         print(f"Gemini API call failed: {error}")
