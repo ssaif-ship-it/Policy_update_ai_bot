@@ -38,29 +38,77 @@ def get_credentials():
     return creds
 
 
+def _cell_text(cell):
+    return cell.get("formattedValue", "")
+
+
+def _cell_link(cell):
+    """
+    Google Sheets keeps a hyperlinked file name's actual url separate from
+    its displayed text. values().get() only ever returns the displayed
+    text, so a cell showing "Circular15.pdf" as a clickable link loses the
+    link entirely through that endpoint, only the file name survives.
+    This reads the richer cell data instead, where the real url lives.
+    """
+    link = cell.get("hyperlink")
+    if link:
+        return link
+    # A cell with more than one distinct link across its text leaves the
+    # field above empty, Sheets only fills it in when the whole cell
+    # points to one place. Fall back to the first link found in the per
+    # character formatting instead of losing it entirely in that case.
+    for run in cell.get("textFormatRuns", []):
+        run_link = run.get("format", {}).get("link", {}).get("uri")
+        if run_link:
+            return run_link
+    return None
+
+
 def get_sheet_rows():
     """
     Pulls all rows from the configured sheet and range.
     Returns a list of dicts, one per row, keyed by the header row.
+
+    Uses spreadsheets().get() with a fields filter rather than the plain
+    values().get() call, so the Link column keeps the cell's real
+    hyperlink (a Drive file link, in this sheet) instead of just the
+    file name text it displays.
     """
     creds = get_credentials()
     service = build("sheets", "v4", credentials=creds)
 
     result = (
         service.spreadsheets()
-        .values()
-        .get(spreadsheetId=config.SHEET_ID, range=config.SHEET_RANGE)
+        .get(
+            spreadsheetId=config.SHEET_ID,
+            ranges=[config.SHEET_RANGE],
+            fields="sheets.data.rowData.values(formattedValue,hyperlink,textFormatRuns.format.link)",
+        )
         .execute()
     )
 
-    values = result.get("values", [])
-    if not values:
+    sheets = result.get("sheets", [])
+    data = sheets[0].get("data", []) if sheets else []
+    row_data = data[0].get("rowData", []) if data else []
+    if not row_data:
         return []
 
-    headers = values[0]
+    header_cells = row_data[0].get("values", [])
+    headers = [_cell_text(cell) for cell in header_cells]
+    link_index = headers.index("Link") if "Link" in headers else None
+
     rows = []
-    for raw_row in values[1:]:
-        padded_row = raw_row + [""] * (len(headers) - len(raw_row))
-        rows.append(dict(zip(headers, padded_row)))
+    for raw_row in row_data[1:]:
+        cells = raw_row.get("values", [])
+        padded_cells = cells + [{}] * (len(headers) - len(cells))
+
+        row = {header: _cell_text(cell) for header, cell in zip(headers, padded_cells)}
+
+        if link_index is not None:
+            link = _cell_link(padded_cells[link_index])
+            if link:
+                row["Link"] = link
+
+        rows.append(row)
 
     return rows

@@ -112,15 +112,18 @@ Full walkthrough is in the Setup Guide document.
   (embeddings) if it still misses things after widening.
 - Links without a summary are not read by the bot, only the title and
   link are known for that row.
-- Most rows in the real sheet only have a file name in the Link column,
-  not an actual web address, someone typed a name for their own saved
-  copy rather than pasting the page's url. The assistant only turns a
-  row into a clickable link when that column starts with http, all other
-  rows are named plainly with no link, instead of a broken looking link
-  that goes nowhere. As of this note only 4 of 393 rows in the sheet have
-  a real url. Filling in the actual npci.org.in address for a row in the
-  sheet is what makes that row clickable, this is a data entry fix, not
-  a code fix.
+- Almost every row in the sheet has a real link in the Link column, a
+  Google Drive file link applied as a hyperlink over the file name text,
+  not typed out as a plain url. That is invisible to both a CSV export
+  and the plain values().get() call the app used to read the sheet with,
+  both only ever return the displayed file name, silently dropping the
+  actual link, which is why the app first shipped treating the sheet as
+  mostly missing real links. sheets_client.py now reads the sheet's
+  richer cell data instead, which does carry the hyperlink, so the real
+  Drive link is what the assistant sees and can turn into a clickable
+  markdown link. A row still shows up as a plain, unlinked title when its
+  file name genuinely has no hyperlink attached, or when its Link cell is
+  blank.
 - Every answer includes a collapsed "Searched N entries" list underneath
   it, showing exactly which rows from the sheet that question was run
   against, title and date for each. This is meant for checking the
