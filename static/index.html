@@ -358,6 +358,16 @@
       addEntry("asked", question, false);
       const pendingEntry = addEntry("answered", "Looking that up…", true);
 
+      // A question that needs a wider search can take close to a minute,
+      // let the person know it is still working rather than leaving the
+      // same message the whole time.
+      const stillWorkingTimer = setTimeout(() => {
+        const pendingBubble = pendingEntry.querySelector(".bubble");
+        if (pendingBubble && pendingBubble.classList.contains("pending")) {
+          pendingBubble.textContent = "Still checking, this one needs a wider search…";
+        }
+      }, 8000);
+
       try {
         const res = await fetch("/api/ask", {
           method: "POST",
@@ -376,6 +386,7 @@
         bubble.classList.remove("pending");
         bubble.textContent = "Could not reach the assistant, try again in a moment.";
       } finally {
+        clearTimeout(stillWorkingTimer);
         askBtn.disabled = false;
         questionInput.focus();
       }

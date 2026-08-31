@@ -99,14 +99,17 @@ Full walkthrough is in the Setup Guide document.
 
 - Only one sheet is supported. Adding more means pulling each one in
   `sheets_client.py` and merging the rows before caching.
-- The model does not see every row on every question anymore. A simple
-  keyword and recency filter in agent.py picks a bounded subset, rows
-  matching a word from the question plus the most recently dated rows,
-  capped around 80, instead of the whole sheet. This keeps requests fast
-  as the sheet grows, but it is a keyword match, not real search, so a
-  question depending on one specific old row that matches no keyword and
-  is not recent could be missed. Worth moving to proper search
-  (embeddings) if that starts happening.
+- The model does not see every row on every question anymore. A first
+  pass sends a small subset, about 60 rows, matched by keyword plus the
+  most recently dated rows. If the model reports the answer was not in
+  that subset, agent.py automatically retries once with a wider pass,
+  about 150 rows. A question that names a specific year skips both of
+  those and pulls every row from that year directly, and a question
+  asking for real breadth ("the entire history of", "everything ever")
+  goes straight to a wide keyword only pass. This is still a keyword
+  match, not real search, so it is not perfect, but it now adapts to the
+  question instead of using one fixed cap. Worth moving to proper search
+  (embeddings) if it still misses things after widening.
 - Links without a summary are not read by the bot, only the title and
   link are known for that row.
 - On the free plan, the first question after a period of inactivity

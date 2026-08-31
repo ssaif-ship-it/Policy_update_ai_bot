@@ -8,25 +8,30 @@ from google.genai import types
 import config
 import store
 
-# 45 seconds is plenty now that select_relevant_rows keeps the prompt to a
-# bounded subset of the sheet instead of every row, still bounded so a slow
-# or unreachable network fails fast instead of hanging the single web
-# worker indefinitely.
+# 45 seconds per call. A question can trigger up to two calls now, a small
+# first pass and a wider retry if the model comes up empty, gunicorn's own
+# worker timeout in render.yaml is set well above the worst case of both
+# calls running long, so a slow or unreachable network still fails
+# gracefully instead of the whole worker getting killed mid request.
 client = genai.Client(
     api_key=config.GEMINI_API_KEY,
     http_options=types.HttpOptions(timeout=45000),
 )
 
-SYSTEM_PROMPT = """You are a policy update assistant for a payments team.
+# The model says this, and nothing else, when the entries it was given do
+# not contain the answer. answer_question watches for it to decide whether
+# to widen the search and try again.
+NOT_FOUND_MARKER = "NOT_FOUND_IN_SUBSET"
+
+SYSTEM_PROMPT = f"""You are a policy update assistant for a payments team.
 You answer questions using only the entries listed below. They are a
-relevant subset pulled from a larger tracked NPCI circular sheet, chosen by
-matching your question against the sheet plus the most recently dated
-entries, not necessarily the entire sheet.
+subset pulled from a larger tracked NPCI circular sheet, not necessarily
+the entire sheet.
 Each entry may include who it applies to, its applicability status, and
 any action items, mention these when they help answer the question.
-If the answer is not present in the entries shown, say it does not look
-like it is in this subset and suggest asking a more specific question,
-do not guess or make anything up.
+If the entries shown do not contain enough information to answer, respond
+with exactly this single line and nothing else: {NOT_FOUND_MARKER}
+Do not guess or make anything up when the answer is not present.
 When you do answer, name the source and include the link as a markdown
 link, like [Title](url), never a bare or truncated url.
 Format your answer in clean markdown. Use **bold** for the title of each
@@ -48,11 +53,23 @@ STOPWORDS = {
     "year", "please", "tell", "me", "us", "there", "been",
 }
 
-# How many rows get sent to the model on each question. Matched rows and
-# the most recently dated rows are combined, capped here so the prompt
-# stays a bounded size no matter how big the sheet grows.
-MAX_ROWS_TO_MODEL = 80
-RECENT_ROWS_TO_INCLUDE = 40
+# A question that says one of these is not asking "what's new", it wants
+# breadth, so it skips the recency bias entirely and goes straight to a
+# wide keyword only pass.
+BROAD_HISTORY_PHRASES = (
+    "ever", "all time", "entire history", "full history", "since inception",
+    "everything", "complete list", "history of", "all updates", "all circulars",
+)
+
+FOUR_DIGIT_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+
+# Row budgets. The first pass is small on purpose, most questions get
+# answered from it. It only widens when the model itself reports the
+# answer was not in that smaller subset, or when the question points at a
+# specific year or asks for real breadth.
+FIRST_PASS_ROWS = 60
+WIDE_PASS_ROWS = 150
+YEAR_MATCH_HARD_CAP = 200
 
 
 def _keywords(text):
@@ -82,36 +99,67 @@ def _row_date(row):
         return None
 
 
-def select_relevant_rows(rows, question):
+def _question_years(question):
+    """
+    Years explicitly named in the question, either as digits (2019, 2024)
+    or as "this year" / "last year" relative to today. An empty result
+    means the question did not point at a specific year.
+    """
+    years = {int(year) for year in FOUR_DIGIT_YEAR.findall(question)}
+    lowered = question.lower()
+    now_year = datetime.now().year
+    if "this year" in lowered:
+        years.add(now_year)
+    if "last year" in lowered:
+        years.add(now_year - 1)
+    return years
+
+
+def _wants_broad_history(question):
+    lowered = question.lower()
+    return any(phrase in lowered for phrase in BROAD_HISTORY_PHRASES)
+
+
+def _rows_in_years(rows, years):
+    matches = []
+    for row in rows:
+        row_date = _row_date(row)
+        if row_date and row_date.year in years:
+            matches.append(row)
+    matches.sort(key=lambda row: _row_date(row) or datetime.min, reverse=True)
+    return matches
+
+
+def select_relevant_rows(rows, question, max_rows, include_recent=True):
     """
     Picks a bounded subset of rows to send to the model instead of the
-    whole sheet: rows whose text matches a keyword from the question, plus
+    whole sheet: rows whose text matches a keyword from the question first,
+    then, if there is still room and include_recent is set, backfilled with
     the most recently dated rows so "what is new" style questions still
-    work, deduplicated and capped at MAX_ROWS_TO_MODEL.
+    work without a specific keyword to match on.
     """
     keywords = _keywords(question)
-
     matched = []
     if keywords:
-        for row in rows:
-            text = _row_text(row)
-            if any(keyword in text for keyword in keywords):
-                matched.append(row)
+        matched = [row for row in rows if any(keyword in _row_text(row) for keyword in keywords)]
         matched.sort(key=lambda row: _row_date(row) or datetime.min, reverse=True)
-
-    dated_rows = sorted(rows, key=lambda row: _row_date(row) or datetime.min, reverse=True)
-    recent = dated_rows[:RECENT_ROWS_TO_INCLUDE]
 
     combined = []
     seen = set()
-    for row in matched + recent:
+
+    def add(row):
         row_id = id(row)
-        if row_id in seen:
-            continue
-        seen.add(row_id)
-        combined.append(row)
-        if len(combined) >= MAX_ROWS_TO_MODEL:
-            break
+        if row_id not in seen and len(combined) < max_rows:
+            seen.add(row_id)
+            combined.append(row)
+
+    for row in matched:
+        add(row)
+
+    if include_recent and len(combined) < max_rows:
+        dated_rows = sorted(rows, key=lambda row: _row_date(row) or datetime.min, reverse=True)
+        for row in dated_rows:
+            add(row)
 
     return combined
 
@@ -133,6 +181,17 @@ def format_entries(rows):
     return "\n".join(lines)
 
 
+def _ask_gemini(question, rows):
+    entries_text = format_entries(rows)
+    user_prompt = f"Entries:\n{entries_text}\n\nQuestion: {question}"
+    response = client.models.generate_content(
+        model=config.GEMINI_MODEL,
+        contents=user_prompt,
+        config=GENERATION_CONFIG,
+    )
+    return response.text
+
+
 def answer_question(question):
     data = store.load_rows()
     rows = data.get("rows", [])
@@ -140,17 +199,41 @@ def answer_question(question):
     if not rows:
         return "The sheet cache is empty right now. Click Refresh now and try again."
 
-    relevant_rows = select_relevant_rows(rows, question)
-    entries_text = format_entries(relevant_rows)
-    user_prompt = f"Entries:\n{entries_text}\n\nQuestion: {question}"
-
     try:
-        response = client.models.generate_content(
-            model=config.GEMINI_MODEL,
-            contents=user_prompt,
-            config=GENERATION_CONFIG,
-        )
-        return response.text
+        years = _question_years(question)
+
+        if years:
+            # A specific year was named, that is a different kind of
+            # question than "what's new", pull everything from those
+            # years directly instead of leaning on recency or keywords.
+            candidate_rows = _rows_in_years(rows, years)[:YEAR_MATCH_HARD_CAP]
+            if not candidate_rows:
+                candidate_rows = select_relevant_rows(rows, question, FIRST_PASS_ROWS)
+            answer = _ask_gemini(question, candidate_rows)
+
+        elif _wants_broad_history(question):
+            # Wants breadth, not "what's new", so skip the recency bias
+            # and just take as many keyword matches as the wide budget
+            # allows.
+            candidate_rows = select_relevant_rows(rows, question, WIDE_PASS_ROWS, include_recent=False)
+            if not candidate_rows:
+                candidate_rows = select_relevant_rows(rows, question, WIDE_PASS_ROWS)
+            answer = _ask_gemini(question, candidate_rows)
+
+        else:
+            first_pass = select_relevant_rows(rows, question, FIRST_PASS_ROWS)
+            answer = _ask_gemini(question, first_pass)
+
+            if answer.strip().startswith(NOT_FOUND_MARKER) and len(rows) > len(first_pass):
+                wider_pass = select_relevant_rows(rows, question, WIDE_PASS_ROWS)
+                if len(wider_pass) > len(first_pass):
+                    answer = _ask_gemini(question, wider_pass)
+
+        if answer.strip().startswith(NOT_FOUND_MARKER):
+            return "I could not find that in the tracked sheet, even after widening the search, it may not be logged yet."
+
+        return answer
+
     except Exception as error:
         print(f"Gemini API call failed: {error}")
         return "Something went wrong answering that just now, please try again in a moment."
