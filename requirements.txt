@@ -2,6 +2,7 @@ google-api-python-client
 google-auth
 google-auth-oauthlib
 google-genai
+python-dateutil
 apscheduler
 python-dotenv
 flask
