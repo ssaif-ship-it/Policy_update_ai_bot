@@ -4,11 +4,12 @@ from google.genai import types
 import config
 import store
 
-# A 20 second cap on each call, so a slow or unreachable network fails fast
-# instead of hanging the single web worker indefinitely.
+# A 45 second cap on each call, long enough for the full sheet's worth of
+# entries to get processed, still bounded so a slow or unreachable network
+# fails fast instead of hanging the single web worker indefinitely.
 client = genai.Client(
     api_key=config.GEMINI_API_KEY,
-    http_options=types.HttpOptions(timeout=20000),
+    http_options=types.HttpOptions(timeout=45000),
 )
 
 SYSTEM_PROMPT = """You are a policy update assistant for a payments team.
