@@ -81,6 +81,54 @@ def _cell_link(cell):
     return None
 
 
+def _merge_continuation_rows(rows):
+    """
+    A circular with several action items sometimes has them spread across
+    multiple sheet rows for readability, only the first row carries a
+    Title, Date, and Link, the rest are continuation rows with those left
+    blank and just another action item filled in. Left as separate rows,
+    a continuation row shows up to the model with no title to anchor it,
+    which is easy to lose entirely, and a detail that only appears in one
+    of them, a specific MCC number say, gets disconnected from the
+    circular it actually belongs to. This folds each continuation row's
+    Action Items and Summary into the last row above it that had a real
+    title, so the whole circular reads as one entry again, the way a
+    person looking at the sheet would understand it.
+    """
+    merged = []
+    current = None
+
+    for row in rows:
+        title = (row.get("Title") or "").strip()
+
+        if title:
+            current = dict(row)
+            merged.append(current)
+            continue
+
+        if current is None:
+            # A stray continuation row before any titled row was seen,
+            # keep it rather than silently dropping it.
+            merged.append(row)
+            continue
+
+        for field in ("Action Items", "Summary"):
+            addition = (row.get(field) or "").strip()
+            if not addition:
+                continue
+            # A continuation row can carry its own applicability status,
+            # distinct per action item rather than for the circular as a
+            # whole, tag the addition with it when it says something the
+            # parent row's own status does not already cover.
+            status = (row.get("Applicability status") or "").strip()
+            if status and status.upper() != "N/A":
+                addition = f"[{status}] {addition}"
+            existing = (current.get(field) or "").strip()
+            current[field] = f"{existing}\n{addition}" if existing else addition
+
+    return merged
+
+
 def get_sheet_rows():
     """
     Pulls all rows from the configured sheet and range.
@@ -128,4 +176,4 @@ def get_sheet_rows():
 
         rows.append(row)
 
-    return rows
+    return _merge_continuation_rows(rows)

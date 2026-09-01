@@ -152,19 +152,37 @@ def _rows_in_years(rows, years):
     return matches
 
 
+def _match_score(row, keywords):
+    """
+    How many of the question's keywords show up in this row, not just
+    whether at least one does. "upi" alone matches almost every row in
+    this sheet, so treating any single match the same as several is how
+    a specific detail (a particular MCC number, say) ends up ranked no
+    differently than hundreds of rows that only happen to mention UPI.
+    """
+    text = _row_text(row)
+    return sum(1 for keyword in keywords if keyword in text)
+
+
 def select_relevant_rows(rows, question, max_rows, include_recent=True):
     """
     Picks a bounded subset of rows to send to the model instead of the
-    whole sheet: rows whose text matches a keyword from the question first,
-    then, if there is still room and include_recent is set, backfilled with
-    the most recently dated rows so "what is new" style questions still
-    work without a specific keyword to match on.
+    whole sheet: rows are ranked by how many of the question's keywords
+    they actually match, most keywords in common first, with recency only
+    breaking ties between rows that match the same number. Without that
+    ranking, an old row matching several specific keywords could lose out
+    to hundreds of newer rows that only match one generic word. If there
+    is still room after that and include_recent is set, it is backfilled
+    with the most recently dated rows so "what is new" style questions
+    still work without a specific keyword to match on.
     """
     keywords = _keywords(question)
     matched = []
     if keywords:
-        matched = [row for row in rows if any(keyword in _row_text(row) for keyword in keywords)]
-        matched.sort(key=lambda row: _row_date(row) or datetime.min, reverse=True)
+        scored = [(row, _match_score(row, keywords)) for row in rows]
+        scored = [(row, score) for row, score in scored if score > 0]
+        scored.sort(key=lambda pair: (pair[1], _row_date(pair[0]) or datetime.min), reverse=True)
+        matched = [row for row, score in scored]
 
     combined = []
     seen = set()
