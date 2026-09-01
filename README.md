@@ -110,6 +110,18 @@ Full walkthrough is in the Setup Guide document.
   match, not real search, so it is not perfect, but it now adapts to the
   question instead of using one fixed cap. Worth moving to proper search
   (embeddings) if it still misses things after widening.
+- Matched rows are ranked by how many of the question's keywords they
+  actually share, not just by date. A common word like "upi" matches
+  almost every row, so without that ranking a rare, specific detail (a
+  particular MCC number, say) could get pushed out of the row budget by
+  hundreds of newer rows that only share that one generic word. Recency
+  is still used, but only to break ties between rows with the same
+  number of matching keywords.
+- A circular's action items are sometimes spread across several sheet
+  rows, only the first carries a Title and Date, the rest are
+  continuation rows. get_sheet_rows() now folds those back into the
+  titled row above them, so the whole circular is one entry again
+  instead of several headless fragments the search could lose track of.
 - Links without a summary are not read by the bot, only the title and
   link are known for that row.
 - Almost every row in the sheet has a real link in the Link column, most
