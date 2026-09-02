@@ -10,8 +10,13 @@ What it does, for every row whose Link cell is a real Drive url:
   1. Reads that file's current modifiedTime from Drive.
   2. If pdf_index.json already has this link indexed at that same
      modifiedTime, skips it entirely, no download, no re-embedding.
-  3. Otherwise downloads the PDF, extracts its text, splits it into
-     overlapping chunks, and embeds each chunk with Gemini.
+  3. Otherwise downloads the PDF and extracts its text. Most circulars
+     in this tracker turn out to be scanned pages with no real text
+     layer, so a PDF that comes back empty from a direct read falls
+     back to OCR automatically, actually reading the page images. Runs
+     locally, no API call, so it does not touch any Gemini quota.
+  4. Splits whatever text it got into overlapping chunks and embeds
+     each with Gemini.
 
 pdf_index.json is saved after every file that gets newly indexed, not
 just once at the end, so killing this partway through, a quota wall, a
@@ -73,6 +78,7 @@ def main():
     skipped_unchanged = 0
     skipped_not_pdf = 0
     failed = 0
+    ocr_used = 0
 
     try:
         for position, (link, file_id, row) in enumerate(drive_rows, start=1):
@@ -105,7 +111,18 @@ def main():
                 continue
 
             if not text.strip():
-                print(f"{progress} {title}, no extractable text, likely a scanned image with no text layer, skipping.")
+                try:
+                    text = pdf_index.ocr_pdf_text(pdf_bytes)
+                except Exception as error:
+                    print(f"{progress} Could not OCR the PDF for {title}: {error}")
+                    failed += 1
+                    continue
+                if text.strip():
+                    ocr_used += 1
+                    print(f"{progress} {title}, no text layer, recovered {len(text)} characters with OCR.")
+
+            if not text.strip():
+                print(f"{progress} {title}, no extractable text even after OCR, likely a blank or unreadable scan, skipping.")
                 failed += 1
                 continue
 
@@ -137,15 +154,16 @@ def main():
 
     except KeyboardInterrupt:
         print(
-            f"\nStopped early. {indexed} newly indexed and already saved to "
-            f"pdf_index.json, run this again later to pick up where it left off."
+            f"\nStopped early. {indexed} newly indexed ({ocr_used} of those needed OCR) "
+            f"and already saved to pdf_index.json, run this again later to pick up where "
+            f"it left off."
         )
         return
 
     print(
-        f"Done. {indexed} newly indexed, {skipped_unchanged} unchanged and skipped, "
-        f"{skipped_not_pdf} not a PDF, {failed} failed. "
-        f"pdf_index.json now covers {len(files)} files, commit and push it."
+        f"Done. {indexed} newly indexed ({ocr_used} of those needed OCR), "
+        f"{skipped_unchanged} unchanged and skipped, {skipped_not_pdf} not a PDF, "
+        f"{failed} failed. pdf_index.json now covers {len(files)} files, commit and push it."
     )
 
 

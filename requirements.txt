@@ -3,6 +3,8 @@ google-auth
 google-auth-oauthlib
 google-genai
 pypdf
+pypdfium2
+pytesseract
 numpy
 python-dateutil
 apscheduler

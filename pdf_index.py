@@ -8,6 +8,8 @@ build_pdf_index.py is the only thing that calls this module directly.
 import io
 import re
 
+import pypdfium2 as pdfium
+import pytesseract
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from pypdf import PdfReader
@@ -30,6 +32,16 @@ DRIVE_ID_PATTERNS = [
 # with the embedding model's own tokenizer.
 CHUNK_SIZE = 1400
 CHUNK_OVERLAP = 200
+
+# Most circulars in this tracker turn out to be scanned pages, a picture
+# of text, not a real text layer pypdf can read directly. OCR_SCALE is
+# how much pypdfium2 upsamples a page before handing it to Tesseract,
+# 2.0 roughly doubles a typical page's resolution, accuracy on a scanned
+# document drops off fast below that. OCR_MAX_PAGES caps how many pages
+# of a single PDF get OCR'd, a handful of stray hundred page documents
+# should not be able to make one PDF take forever.
+OCR_SCALE = 2.0
+OCR_MAX_PAGES = 30
 
 
 def extract_drive_file_id(url):
@@ -74,14 +86,38 @@ def download_pdf_bytes(service, file_id):
 def extract_pdf_text(pdf_bytes):
     """
     Plain text extraction, page by page, joined with blank lines between
-    pages. A scanned image PDF with no text layer comes back empty,
-    build_pdf_index.py treats that as a failure worth logging rather than
-    something to embed as an empty chunk.
+    pages. Reads only a PDF's actual text layer, so a scanned image PDF
+    with no text layer at all comes back empty, that is what
+    ocr_pdf_text below is for.
     """
     reader = PdfReader(io.BytesIO(pdf_bytes))
     pages = []
     for page in reader.pages:
         text = (page.extract_text() or "").strip()
+        if text:
+            pages.append(text)
+    return "\n\n".join(pages)
+
+
+def ocr_pdf_text(pdf_bytes):
+    """
+    Falls back to actually reading the page images when extract_pdf_text
+    above comes back empty, most of the circulars in this tracker turn
+    out to be scanned pages rather than PDFs with a real text layer.
+    Renders each page to an image with pypdfium2 (bundles its own PDF
+    renderer, no system library like poppler needed beyond the pip
+    install) and runs Tesseract on it. Runs entirely on this machine, no
+    API call, no effect on any Gemini quota, only the render and OCR
+    step itself costs time, roughly a second or two per page.
+    """
+    pdf = pdfium.PdfDocument(pdf_bytes)
+    page_count = min(len(pdf), OCR_MAX_PAGES)
+    pages = []
+    for index in range(page_count):
+        page = pdf[index]
+        bitmap = page.render(scale=OCR_SCALE)
+        image = bitmap.to_pil()
+        text = pytesseract.image_to_string(image).strip()
         if text:
             pages.append(text)
     return "\n\n".join(pages)

@@ -120,6 +120,10 @@ and variables, Actions:
   `token.json`, the same file described in the Render deploy steps
   below, pasted in as one secret rather than uploaded as a file.
 
+The workflow file already installs Tesseract on GitHub's own runner for
+you (`apt-get install tesseract-ocr`), that step is only needed on your
+own machine when you run `build_pdf_index.py` by hand.
+
 Also check Settings, Actions, General, Workflow permissions is set to
 Read and write permissions, GitHub's default is often read only, and the
 workflow cannot push its own commits without this.
@@ -131,6 +135,9 @@ workflow cannot push its own commits without this.
    tracking sheet.
 2. A Gemini API key from aistudio.google.com, free, no card.
 3. This project pushed to a GitHub repository.
+4. If you plan to run `build_pdf_index.py`, the Tesseract binary
+   installed on that machine, `brew install tesseract` on a Mac, used
+   to OCR the scanned circulars, see Known Limits below.
 
 ## Deploying to Render
 
@@ -233,9 +240,17 @@ Full walkthrough is in the Setup Guide document.
   ran `python build_pdf_index.py` and pushed the result, a circular
   added or changed on the sheet after that will not be found inside its
   PDF, only through the sheet's own fields, until the index is rebuilt.
-- A scanned PDF with no actual text layer, a photographed page saved as
-  a PDF, for instance, has nothing for build_pdf_index.py to extract, it
-  gets logged as failed and skipped rather than indexed.
+- Most circulars in this tracker turned out to be scanned pages, a
+  photographed or printed page saved as a PDF, with no actual text
+  layer for pypdf to read directly. build_pdf_index.py now falls back
+  to OCR automatically when a direct read comes back empty, rendering
+  each page and running Tesseract on it, entirely locally, no API call
+  and no effect on any Gemini quota. This needs the Tesseract binary
+  itself installed on whatever machine runs build_pdf_index.py, `brew
+  install tesseract` on a Mac, the pytesseract package alone is only a
+  thin wrapper around that binary, not an OCR engine by itself. Only a
+  genuinely blank or unreadable scan still gets logged as failed after
+  this.
 - Gemini's exact daily quota for the embedding model, separate from the
   20 a day generation cap described above, has not been confirmed
   against a real quota error the way that one was, it is assumed to be
