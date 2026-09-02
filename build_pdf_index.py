@@ -13,6 +13,13 @@ What it does, for every row whose Link cell is a real Drive url:
   3. Otherwise downloads the PDF, extracts its text, splits it into
      overlapping chunks, and embeds each chunk with Gemini.
 
+pdf_index.json is saved after every file that gets newly indexed, not
+just once at the end, so killing this partway through, a quota wall, a
+closed laptop lid, Ctrl-C, whatever, only loses the one file in
+progress, not everything indexed so far. Running it again afterward
+picks up where it left off, already indexed files are skipped by the
+modifiedTime check above.
+
 Needs Drive read access on top of the existing Sheets scope. If this
 fails with an insufficient scope or permission error, run
 python authorize.py again first, that opens a browser to re-consent with
@@ -67,62 +74,73 @@ def main():
     skipped_not_pdf = 0
     failed = 0
 
-    for position, (link, file_id, row) in enumerate(drive_rows, start=1):
-        title = row.get("Title", "") or file_id
-        progress = f"[{position}/{len(drive_rows)}]"
+    try:
+        for position, (link, file_id, row) in enumerate(drive_rows, start=1):
+            title = row.get("Title", "") or file_id
+            progress = f"[{position}/{len(drive_rows)}]"
 
-        try:
-            metadata = pdf_index.get_file_metadata(service, file_id)
-        except Exception as error:
-            print(f"{progress} Could not read Drive metadata for {title}: {error}")
-            failed += 1
-            continue
+            try:
+                metadata = pdf_index.get_file_metadata(service, file_id)
+            except Exception as error:
+                print(f"{progress} Could not read Drive metadata for {title}: {error}")
+                failed += 1
+                continue
 
-        if not _looks_like_pdf(metadata):
-            skipped_not_pdf += 1
-            continue
+            if not _looks_like_pdf(metadata):
+                skipped_not_pdf += 1
+                continue
 
-        modified_time = metadata.get("modifiedTime")
-        existing = files.get(link)
-        if existing and existing.get("modified_time") == modified_time:
-            skipped_unchanged += 1
-            continue
+            modified_time = metadata.get("modifiedTime")
+            existing = files.get(link)
+            if existing and existing.get("modified_time") == modified_time:
+                skipped_unchanged += 1
+                continue
 
-        try:
-            pdf_bytes = pdf_index.download_pdf_bytes(service, file_id)
-            text = pdf_index.extract_pdf_text(pdf_bytes)
-        except Exception as error:
-            print(f"{progress} Could not read the PDF for {title}: {error}")
-            failed += 1
-            continue
+            try:
+                pdf_bytes = pdf_index.download_pdf_bytes(service, file_id)
+                text = pdf_index.extract_pdf_text(pdf_bytes)
+            except Exception as error:
+                print(f"{progress} Could not read the PDF for {title}: {error}")
+                failed += 1
+                continue
 
-        if not text.strip():
-            print(f"{progress} {title}, no extractable text, likely a scanned image with no text layer, skipping.")
-            failed += 1
-            continue
+            if not text.strip():
+                print(f"{progress} {title}, no extractable text, likely a scanned image with no text layer, skipping.")
+                failed += 1
+                continue
 
-        chunks = pdf_index.chunk_text(text)
+            chunks = pdf_index.chunk_text(text)
 
-        try:
-            vectors = embeddings.embed_documents(chunks)
-        except Exception as error:
-            print(f"{progress} Could not embed {title}: {error}")
-            failed += 1
-            continue
+            try:
+                vectors = embeddings.embed_documents(chunks)
+            except Exception as error:
+                print(f"{progress} Could not embed {title}: {error}")
+                failed += 1
+                continue
 
-        files[link] = {
-            "title": title,
-            "modified_time": modified_time,
-            "chunks": [
-                {"text": chunk_text, "embedding": vector}
-                for chunk_text, vector in zip(chunks, vectors)
-            ],
-        }
-        indexed += 1
-        print(f"{progress} Indexed {title}, {len(chunks)} chunks.")
+            files[link] = {
+                "title": title,
+                "modified_time": modified_time,
+                "chunks": [
+                    {"text": chunk_text, "embedding": vector}
+                    for chunk_text, vector in zip(chunks, vectors)
+                ],
+            }
+            indexed += 1
 
-    index["files"] = files
-    pdf_store.save_index(index)
+            # Saved right away, not batched up for later, so a crash or
+            # a quota wall on file 201 of 300 does not throw away the
+            # 200 already embedded ahead of it.
+            index["files"] = files
+            pdf_store.save_index(index)
+            print(f"{progress} Indexed {title}, {len(chunks)} chunks, saved.")
+
+    except KeyboardInterrupt:
+        print(
+            f"\nStopped early. {indexed} newly indexed and already saved to "
+            f"pdf_index.json, run this again later to pick up where it left off."
+        )
+        return
 
     print(
         f"Done. {indexed} newly indexed, {skipped_unchanged} unchanged and skipped, "
