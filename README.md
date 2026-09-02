@@ -90,6 +90,40 @@ This needs Drive read access on top of the existing Sheets scope. If
 browser. `build_pdf_index.py` will otherwise fail with an insufficient
 scope error the first time it runs.
 
+### Keeping the index in sync automatically
+
+The sheet's own fields already refresh twice a day on their own. The PDF
+index does not, on purpose, see above, so a circular added between two
+manual runs of `build_pdf_index.py` would only be found through the
+sheet's fields, not its PDF, until someone reindexes by hand.
+
+`.github/workflows/build-pdf-index.yml` closes that gap. It runs
+`build_pdf_index.py` once a day on GitHub's own servers (also runnable
+any time from the Actions tab, Run workflow), and only commits and
+pushes `pdf_index.json` if that run actually changed something, most
+days it changes nothing and pushes nothing. A push to `pdf_index.json`
+is a push to `main` like any other, so Render's existing auto deploy
+picks it up the same way it would a code change.
+
+Run the first, heavy build yourself locally first, `python
+build_pdf_index.py`, so you can watch it and catch any real problems
+directly rather than through Action logs covering a few hundred files at
+once. Once that first `pdf_index.json` is committed, the scheduled job
+only ever has new or changed circulars left to do.
+
+To turn the workflow on, add these under the repo's Settings, Secrets
+and variables, Actions:
+
+- `GEMINI_API_KEY`, the same key used everywhere else in this project.
+- `SHEET_ID`, the tracking sheet's ID.
+- `GOOGLE_OAUTH_TOKEN_JSON`, the entire contents of your local
+  `token.json`, the same file described in the Render deploy steps
+  below, pasted in as one secret rather than uploaded as a file.
+
+Also check Settings, Actions, General, Workflow permissions is set to
+Read and write permissions, GitHub's default is often read only, and the
+workflow cannot push its own commits without this.
+
 ## What you need
 
 1. A Google Cloud OAuth client of type Desktop app, and one real
