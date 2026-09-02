@@ -3,6 +3,7 @@ import os
 from flask import Flask, jsonify, request, send_from_directory
 
 import config
+import pdf_store
 import store
 from agent import answer_question
 from refresh import refresh_cache
@@ -45,10 +46,13 @@ def index():
 @app.route("/api/status")
 def status():
     data = store.load_rows()
+    pdf_index = pdf_store.load_index()
     return jsonify(
         {
             "last_refreshed": data.get("last_refreshed"),
             "row_count": len(data.get("rows", [])),
+            "pdf_index_built_at": pdf_index.get("built_at"),
+            "pdf_index_file_count": len(pdf_index.get("files", {})),
         }
     )
 

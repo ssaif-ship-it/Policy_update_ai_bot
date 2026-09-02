@@ -3,23 +3,13 @@ import time
 from datetime import datetime
 
 from dateutil import parser as date_parser
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
 import config
+import pdf_search
 import store
-
-# 300 seconds per call. A question can trigger up to two calls now, a
-# small first pass and a wider retry if the model comes up empty,
-# gunicorn's own worker timeout in render.yaml is set well above the
-# worst case of both calls running long, so a slow or unreachable
-# network still fails gracefully instead of the whole worker getting
-# killed mid request.
-client = genai.Client(
-    api_key=config.GEMINI_API_KEY,
-    http_options=types.HttpOptions(timeout=300000),
-)
+from gemini_client import client
 
 # The model says this, and nothing else, when the entries it was given do
 # not contain the answer. answer_question watches for it to decide whether
@@ -52,6 +42,12 @@ markdown link, like [Title](url), never a bare or truncated url. When an
 entry only gives a Reference file name, or no link at all, name the
 circular by its title alone, plain text, no brackets or parentheses
 around it, and do not invent a url for it.
+
+Some entries also include a line labelled "Relevant excerpt from the
+linked PDF," a passage pulled directly out of that circular's own
+document rather than typed into the sheet. Treat it as real source
+material too, the exact number or clause a question is asking about is
+sometimes only there, not in the summary above it.
 
 Format your answer in clean markdown. Use **bold** for the title of each
 circular. When there is more than one relevant entry, give each its own
@@ -92,6 +88,13 @@ FOUR_DIGIT_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 FIRST_PASS_ROWS = 60
 WIDE_PASS_ROWS = 150
 YEAR_MATCH_HARD_CAP = 200
+
+# How many PDF chunks the semantic pass pulls in, at most one per
+# distinct file, before keyword matching and recency fill in the rest of
+# whatever row budget is left. Kept smaller than FIRST_PASS_ROWS on
+# purpose, this is meant to surface a handful of the most specific
+# matches, not replace the row budget on its own.
+SEMANTIC_TOP_K = 12
 
 
 def _keywords(text):
@@ -164,17 +167,34 @@ def _match_score(row, keywords):
     return sum(1 for keyword in keywords if keyword in text)
 
 
-def select_relevant_rows(rows, question, max_rows, include_recent=True):
+def _row_key(row):
+    """
+    A stable identity for a row that survives being copied, which the
+    semantic pass does, it annotates a copy of a row with the PDF excerpt
+    that matched rather than mutating the shared sheet cache. id() would
+    treat that copy as a different row and let the same circular show up
+    twice, once with an excerpt and once without.
+    """
+    link = (row.get("Link") or "").strip()
+    if link:
+        return link
+    return (row.get("Title", ""), row.get("Date", ""))
+
+
+def select_relevant_rows(rows, question, max_rows, include_recent=True, semantic_rows=None):
     """
     Picks a bounded subset of rows to send to the model instead of the
-    whole sheet: rows are ranked by how many of the question's keywords
-    they actually match, most keywords in common first, with recency only
-    breaking ties between rows that match the same number. Without that
-    ranking, an old row matching several specific keywords could lose out
-    to hundreds of newer rows that only match one generic word. If there
-    is still room after that and include_recent is set, it is backfilled
-    with the most recently dated rows so "what is new" style questions
-    still work without a specific keyword to match on.
+    whole sheet. semantic_rows, when given, are rows the PDF semantic
+    search matched on meaning rather than shared words, annotated with
+    the actual excerpt that matched, and go in first. After that, rows
+    are ranked by how many of the question's keywords they actually
+    match, most keywords in common first, with recency only breaking ties
+    between rows that match the same number. Without that ranking, an old
+    row matching several specific keywords could lose out to hundreds of
+    newer rows that only match one generic word. If there is still room
+    after that and include_recent is set, it is backfilled with the most
+    recently dated rows so "what is new" style questions still work
+    without a specific keyword to match on.
     """
     keywords = _keywords(question)
     matched = []
@@ -188,10 +208,13 @@ def select_relevant_rows(rows, question, max_rows, include_recent=True):
     seen = set()
 
     def add(row):
-        row_id = id(row)
-        if row_id not in seen and len(combined) < max_rows:
-            seen.add(row_id)
+        key = _row_key(row)
+        if key not in seen and len(combined) < max_rows:
+            seen.add(key)
             combined.append(row)
+
+    for row in (semantic_rows or []):
+        add(row)
 
     for row in matched:
         add(row)
@@ -202,6 +225,38 @@ def select_relevant_rows(rows, question, max_rows, include_recent=True):
             add(row)
 
     return combined
+
+
+def _get_semantic_rows(question, rows):
+    """
+    Runs the PDF semantic search and maps its hits back onto the current
+    sheet rows, each returned as a copy carrying the specific excerpt
+    that matched. Any failure here, no index built yet, a network hiccup,
+    an embedding quota issue, is swallowed and logged rather than raised,
+    this pass is an addition on top of keyword search, not a
+    replacement, so losing it should never be the reason a question fails
+    to get answered.
+    """
+    try:
+        hits = pdf_search.top_chunk_hits(question, SEMANTIC_TOP_K)
+    except Exception as error:
+        print(f"PDF semantic search skipped, {error}")
+        return []
+
+    if not hits:
+        return []
+
+    by_link = {row.get("Link", ""): row for row in rows if row.get("Link")}
+    semantic_rows = []
+    for hit in hits:
+        row = by_link.get(hit["link"])
+        if not row:
+            continue
+        row_copy = dict(row)
+        row_copy["_pdf_excerpt"] = hit["text"]
+        row_copy["_pdf_score"] = hit["score"]
+        semantic_rows.append(row_copy)
+    return semantic_rows
 
 
 def _link_line(row):
@@ -223,20 +278,30 @@ def _link_line(row):
     return "Link: none on file"
 
 
+def _pdf_excerpt_line(row):
+    excerpt = (row.get("_pdf_excerpt") or "").strip()
+    if not excerpt:
+        return None
+    return f"Relevant excerpt from the linked PDF: {excerpt}"
+
+
 def format_entries(rows):
     lines = []
     for row in rows:
-        line = (
-            f"Date: {row.get('Date', '')} | "
-            f"Source: NPCI | "
-            f"Title: {row.get('Title', '')} | "
-            f"{_link_line(row)} | "
-            f"Applicable to: {row.get('Applicable to', '')} | "
-            f"Applicability status: {row.get('Applicability status', '')} | "
-            f"Action items: {row.get('Action Items', '')} | "
-            f"Summary: {row.get('Summary', '')}"
-        )
-        lines.append(line)
+        parts = [
+            f"Date: {row.get('Date', '')}",
+            "Source: NPCI",
+            f"Title: {row.get('Title', '')}",
+            _link_line(row),
+            f"Applicable to: {row.get('Applicable to', '')}",
+            f"Applicability status: {row.get('Applicability status', '')}",
+            f"Action items: {row.get('Action Items', '')}",
+            f"Summary: {row.get('Summary', '')}",
+        ]
+        excerpt_line = _pdf_excerpt_line(row)
+        if excerpt_line:
+            parts.append(excerpt_line)
+        lines.append(" | ".join(parts))
     return "\n".join(lines)
 
 
@@ -295,9 +360,17 @@ def _as_searched(rows):
     """
     A trimmed, JSON friendly view of whatever subset actually went to the
     model, just enough for the page to show the person what was searched,
-    title and date, nothing else.
+    title and date, plus whether that row got in because a PDF excerpt
+    matched the question rather than the sheet's own fields.
     """
-    return [{"title": row.get("Title", ""), "date": row.get("Date", "")} for row in rows]
+    return [
+        {
+            "title": row.get("Title", ""),
+            "date": row.get("Date", ""),
+            "pdf_matched": bool(row.get("_pdf_excerpt")),
+        }
+        for row in rows
+    ]
 
 
 def answer_question(question):
@@ -313,6 +386,11 @@ def answer_question(question):
         return "The sheet cache is empty right now. Click Refresh now and try again.", []
 
     try:
+        # One embedding call for the question, reused across every pass
+        # below, rather than re-embedding the same question again if the
+        # search has to widen.
+        semantic_rows = _get_semantic_rows(question, rows)
+
         years = _question_years(question)
 
         if years:
@@ -321,7 +399,7 @@ def answer_question(question):
             # years directly instead of leaning on recency or keywords.
             candidate_rows = _rows_in_years(rows, years)[:YEAR_MATCH_HARD_CAP]
             if not candidate_rows:
-                candidate_rows = select_relevant_rows(rows, question, FIRST_PASS_ROWS)
+                candidate_rows = select_relevant_rows(rows, question, FIRST_PASS_ROWS, semantic_rows=semantic_rows)
             answer = _ask_gemini(question, candidate_rows)
             used_rows = candidate_rows
 
@@ -329,19 +407,19 @@ def answer_question(question):
             # Wants breadth, not "what's new", so skip the recency bias
             # and just take as many keyword matches as the wide budget
             # allows.
-            candidate_rows = select_relevant_rows(rows, question, WIDE_PASS_ROWS, include_recent=False)
+            candidate_rows = select_relevant_rows(rows, question, WIDE_PASS_ROWS, include_recent=False, semantic_rows=semantic_rows)
             if not candidate_rows:
-                candidate_rows = select_relevant_rows(rows, question, WIDE_PASS_ROWS)
+                candidate_rows = select_relevant_rows(rows, question, WIDE_PASS_ROWS, semantic_rows=semantic_rows)
             answer = _ask_gemini(question, candidate_rows)
             used_rows = candidate_rows
 
         else:
-            first_pass = select_relevant_rows(rows, question, FIRST_PASS_ROWS)
+            first_pass = select_relevant_rows(rows, question, FIRST_PASS_ROWS, semantic_rows=semantic_rows)
             answer = _ask_gemini(question, first_pass)
             used_rows = first_pass
 
             if answer.strip().startswith(NOT_FOUND_MARKER) and len(rows) > len(first_pass):
-                wider_pass = select_relevant_rows(rows, question, WIDE_PASS_ROWS)
+                wider_pass = select_relevant_rows(rows, question, WIDE_PASS_ROWS, semantic_rows=semantic_rows)
                 if len(wider_pass) > len(first_pass):
                     answer = _ask_gemini(question, wider_pass)
                     used_rows = wider_pass

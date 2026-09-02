@@ -6,7 +6,15 @@ from googleapiclient.discovery import build
 
 import config
 
-SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
+# Read only Sheets access to read the tracker, plus read only Drive
+# access to open the PDFs those Link cells point at, for the PDF text
+# index. A token saved before Drive was added here will not have that
+# scope yet, run authorize.py again to re-consent if get_drive_service()
+# in pdf_index.py starts failing with an insufficient scope error.
+SCOPES = [
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+    "https://www.googleapis.com/auth/drive.readonly",
+]
 
 
 def get_credentials():

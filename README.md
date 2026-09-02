@@ -57,6 +57,39 @@ the next question.
 time, no wake up delay. Same `render.yaml`, just change the plan in
 Render's dashboard, nothing about the code changes.
 
+## Searching inside the linked PDFs too
+
+Most answers come from the sheet's own Title, Applicable to, Action
+Items, and Summary columns. Some things a person asks about are only
+written inside the linked PDF itself, never typed into the sheet, an
+exact limit buried in a table on page four, say. build_pdf_index.py
+handles that separately from the everyday app:
+
+1. It downloads every row's linked Drive PDF, extracts its text, splits
+   it into overlapping chunks, and embeds each chunk with Gemini, then
+   writes the result to `pdf_index.json`.
+2. That file is committed to the repo like any other source file, not
+   regenerated automatically. Embedding a few hundred PDFs costs real
+   Gemini API calls, and a circular's PDF almost never changes once it
+   is issued, so rebuilding this on a schedule would just re-embed files
+   that have not moved for no reason. Run it by hand after enough new
+   circulars pile up, `python build_pdf_index.py`, then commit and push
+   `pdf_index.json`, same as any other change.
+3. At ask time, agent.py embeds the question itself, one small live call
+   per question, and compares it against the chunks already sitting in
+   `pdf_index.json`. The closest matching excerpts go in alongside the
+   sheet's own fields as extra source material, on top of the existing
+   keyword and recency search, not instead of it. If `pdf_index.json`
+   does not exist yet, or a lookup against it fails for any reason, the
+   app quietly falls back to exactly the keyword based search it already
+   had, this layer is additive and never blocks an answer.
+
+This needs Drive read access on top of the existing Sheets scope. If
+`token.json` was created before this feature was added, run
+`python authorize.py` again to re-consent with both scopes, that opens a
+browser. `build_pdf_index.py` will otherwise fail with an insufficient
+scope error the first time it runs.
+
 ## What you need
 
 1. A Google Cloud OAuth client of type Desktop app, and one real
@@ -106,10 +139,11 @@ Full walkthrough is in the Setup Guide document.
   about 150 rows. A question that names a specific year skips both of
   those and pulls every row from that year directly, and a question
   asking for real breadth ("the entire history of", "everything ever")
-  goes straight to a wide keyword only pass. This is still a keyword
-  match, not real search, so it is not perfect, but it now adapts to the
-  question instead of using one fixed cap. Worth moving to proper search
-  (embeddings) if it still misses things after widening.
+  goes straight to a wide keyword only pass. This is still mostly a
+  keyword match, but see "Searching inside the linked PDFs too" above,
+  a real embeddings based semantic pass now runs alongside it and gets
+  first pick of the row budget, specifically to catch what pure keyword
+  matching still misses.
 - Matched rows are ranked by how many of the question's keywords they
   actually share, not just by date. A common word like "upi" matches
   almost every row, so without that ranking a rare, specific detail (a
@@ -161,3 +195,17 @@ Full walkthrough is in the Setup Guide document.
   API key in AI Studio, which lifts this cap by a lot.
 - On the free plan, the first question after a period of inactivity
   takes longer while the service wakes up.
+- The PDF semantic index only knows what it knew the last time someone
+  ran `python build_pdf_index.py` and pushed the result, a circular
+  added or changed on the sheet after that will not be found inside its
+  PDF, only through the sheet's own fields, until the index is rebuilt.
+- A scanned PDF with no actual text layer, a photographed page saved as
+  a PDF, for instance, has nothing for build_pdf_index.py to extract, it
+  gets logged as failed and skipped rather than indexed.
+- Gemini's exact daily quota for the embedding model, separate from the
+  20 a day generation cap described above, has not been confirmed
+  against a real quota error the way that one was, it is assumed to be
+  higher since embeddings are a different model with their own bucket.
+  If that assumption turns out wrong, the app still keeps answering
+  questions, this layer just quietly stops contributing until the quota
+  resets.

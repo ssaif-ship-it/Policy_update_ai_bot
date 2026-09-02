@@ -363,7 +363,9 @@
         const li = document.createElement("li");
         const title = item.title || "Untitled";
         const date = item.date || "";
-        li.textContent = date ? title + ", " + date : title;
+        let text = date ? title + ", " + date : title;
+        if (item.pdf_matched) text += " (matched inside its linked PDF)";
+        li.textContent = text;
         list.appendChild(li);
       });
       details.appendChild(list);
